@@ -72,7 +72,8 @@ app.use(express.static(path.join(__dirname, "public")));
 
 // Create a folder: returns a private id. Anyone with the link can view and add photos.
 app.post("/api/folders", limit, (req, res) => {
-  const slug = String(req.body.name || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 24) || "folder";
+  const slug = String(req.body.name || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 24);
+  if (!slug) return res.status(400).json({ error: "Folder name is required (use letters or numbers)" });
   res.json({ id: slug + "-" + crypto.randomBytes(4).toString("hex") });
 });
 
@@ -142,12 +143,42 @@ app.post("/api/folders/:id/photos", limit, (req, res) => {
       });
       if (!r.ok) throw new Error("GitHub " + r.status + " " + (await r.text()));
       cache.delete(id);
-      res.json({ name, url: `/img/${id}/${name}` });
+      res.json({ name, url: `/img/${id}/${name}`, token: tokenFor(id, name) });
     } catch (e) {
       console.error(e.message);
       res.status(502).json({ error: "Could not save photo. Try again." });
     }
   });
+});
+
+// A delete token is made when a photo is uploaded; only that uploader's browser keeps it.
+function tokenFor(id, name) {
+  return crypto.createHmac("sha256", TOKEN).update(id + "/" + name).digest("hex").slice(0, 32);
+}
+
+app.delete("/api/folders/:id/photos/:name", async (req, res) => {
+  const { id, name } = req.params;
+  if (!ID_RE.test(id) || !FILE_RE.test(name)) return res.status(400).json({ error: "Bad request" });
+  const given = Buffer.from(String(req.get("x-delete-token") || ""));
+  const want = Buffer.from(tokenFor(id, name));
+  if (given.length !== want.length || !crypto.timingSafeEqual(given, want))
+    return res.status(403).json({ error: "You can only delete photos you uploaded" });
+  try {
+    await ready;
+    const p = `/contents/${DIR}/${id}/${name}`;
+    const g = await gh(`${p}?ref=${BRANCH}`);
+    if (g.status === 404) return res.json({ ok: true });
+    if (!g.ok) throw new Error("GitHub " + g.status);
+    const { sha } = await g.json();
+    const d = await gh(p, { method: "DELETE", body: JSON.stringify({ message: `Delete photo ${id}/${name}`, sha, branch: BRANCH }) });
+    if (!d.ok) throw new Error("GitHub " + d.status);
+    cache.delete(id);
+    allCache.at = 0;
+    res.json({ ok: true });
+  } catch (e) {
+    console.error(e.message);
+    res.status(502).json({ error: "Could not delete photo. Try again." });
+  }
 });
 
 app.listen(PORT, () => console.log("Photo Wall running on port " + PORT));
