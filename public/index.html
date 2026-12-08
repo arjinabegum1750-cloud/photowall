@@ -28,9 +28,12 @@ button.alt{background:transparent;color:var(--accent);border:1px solid var(--acc
 #drop input{position:absolute;opacity:0;width:1px;height:1px}
 #msg{min-height:1.5em;margin:10px 0 0;font-size:.95rem}
 #msg.err{color:#c0392b}
-#wall{columns:3 240px;column-gap:14px;margin-top:20px}
-#wall a{display:block;margin:0 0 14px;break-inside:avoid;border-radius:10px;overflow:hidden;background:var(--card);border:1px solid var(--line)}
-#wall img{display:block;width:100%;height:auto}
+#wall{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:8px;margin-top:20px}
+#wall .empty{grid-column:1/-1}
+.ph{position:relative;aspect-ratio:1;border-radius:8px;overflow:hidden;background:var(--card);border:1px solid var(--line)}
+.ph a{display:block;width:100%;height:100%}
+.ph img{display:block;width:100%;height:100%;object-fit:cover}
+.ph .del{position:absolute;top:4px;right:4px;width:26px;height:26px;padding:0;border-radius:50%;background:rgba(0,0,0,.65);color:#fff;font-size:18px;line-height:1}
 .empty{color:var(--muted);padding:20px 0}
 #lb{position:fixed;inset:0;background:rgba(10,15,18,.92);display:none;align-items:center;justify-content:center;padding:20px;z-index:10}
 #lb.on{display:flex}
@@ -45,14 +48,17 @@ const app=document.getElementById("app"),lb=document.getElementById("lb");
 const el=(t,props={},...kids)=>{const e=Object.assign(document.createElement(t),props);e.append(...kids);return e};
 const getMine=()=>{try{return JSON.parse(localStorage.getItem("pw_folders")||"[]")}catch{return[]}};
 const saveMine=l=>{try{localStorage.setItem("pw_folders",JSON.stringify(l))}catch{}};
+const getToks=()=>{try{return JSON.parse(localStorage.getItem("pw_tokens")||"{}")}catch{return{}}};
+const saveToks=o=>{try{localStorage.setItem("pw_tokens",JSON.stringify(o))}catch{}};
 const niceName=id=>id.replace(/-[a-f0-9]{8}$/,"").replace(/-/g," ");
 
 function home(){
   document.title="Photo Folders";
   const msg=el("p",{id:"msg",role:"status"});
-  const name=el("input",{type:"text",placeholder:"Folder name, e.g. Goa trip",maxLength:40,ariaLabel:"Folder name"});
+  const name=el("input",{type:"text",placeholder:"Folder name (required)",maxLength:40,ariaLabel:"Folder name"});
   const make=el("button",{textContent:"Create folder"});
   make.onclick=async()=>{
+    if(!name.value.trim()){msg.textContent="Folder name is required";msg.className="err";name.focus();return}
     try{
       const r=await fetch("/api/folders",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name:name.value})});
       const j=await r.json();if(!r.ok)throw new Error(j.error);
@@ -99,10 +105,25 @@ function folder(id){
       if(!r.ok)throw new Error(list.error);
       wall.replaceChildren();
       if(!list.length)wall.append(el("div",{className:"empty",textContent:"No photos yet. Add the first one."}));
+      const toks=getToks();
       list.forEach(p=>{
         const a=el("a",{href:p.url},el("img",{src:p.url,loading:"lazy",alt:"Photo"}));
         a.onclick=e=>{e.preventDefault();lb.firstElementChild.src=p.url;lb.classList.add("on")};
-        wall.append(a);
+        const box=el("div",{className:"ph"},a);
+        const t=toks[id+"/"+p.name];
+        if(t){
+          const d=el("button",{className:"del",textContent:"\u00d7",title:"Delete my photo",ariaLabel:"Delete my photo"});
+          d.onclick=async()=>{
+            if(!confirm("Delete this photo?"))return;
+            try{
+              const r=await fetch("/api/folders/"+id+"/photos/"+p.name,{method:"DELETE",headers:{"x-delete-token":t}});
+              if(!r.ok){const j=await r.json();throw new Error(j.error)}
+              const k=getToks();delete k[id+"/"+p.name];saveToks(k);say("Photo deleted.");load();
+            }catch(e){say(e.message||"Could not delete",true)}
+          };
+          box.append(d);
+        }
+        wall.append(box);
       });
     }catch(e){say(e.message||"Could not load photos",true)}
   }
@@ -116,6 +137,7 @@ function folder(id){
         const j=await r.json();
         if(!r.ok){say(j.error||"Upload failed",true);continue}
         ok++;
+        if(j.token){const k=getToks();k[id+"/"+j.name]=j.token;saveToks(k)}
       }catch{say("Upload failed. Check your connection.",true)}
     }
     if(ok){say(ok+(ok>1?" photos added.":" photo added."));load()}
